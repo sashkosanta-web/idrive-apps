@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.6.21
+
 Yandex Maps build: the cluster safe area moves to x 380 (from 433), measured on the car, so the position arrow sits under the cluster badge.
 
 ## 0.6.20

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.14.23
+
 Yandex Maps build: the default CarPlay safe area is 504x368 at (380, 72), measured on the car (433 put the arrow about 50 px right of centre).
 
 ## 0.14.22
