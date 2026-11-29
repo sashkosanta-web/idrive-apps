@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.14.22
+
 Yandex Maps build (sashkosanta-web fork): the default CarPlay safe area is 504x368 at (433, 72) instead of (286, 72), so Yandex Maps keeps its position arrow in the middle of the cluster map.
 
 ## 0.14.21

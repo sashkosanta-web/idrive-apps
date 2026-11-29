@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.6.20
+
 Yandex Maps build (sashkosanta-web fork): the cluster safe area sits at x 433 instead of 286, so Yandex Maps keeps its position arrow in the middle of the cluster map.
 
 ## 0.6.19
