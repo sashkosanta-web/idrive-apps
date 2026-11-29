@@ -1,0 +1,80 @@
+# Yandex Maps build (sashkosanta-web fork): once a day, take robertnisipeanu's
+# newest release commit, keep this fork's safe area (x 380, Yandex arrow centred),
+# test, push to main and run the Release workflow for the map tool and app.
+# Merge with -X theirs: versions, CHANGELOGs and everything else follow upstream;
+# only the safe-area lines (which upstream does not touch) stay ours, and are
+# checked (and re-applied) below.
+name: Sync upstream
+
+on:
+  schedule:
+    - cron: '17 1 * * *'   # 04:17 Moscow
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22.12.0
+
+      - name: Merge upstream's newest release
+        id: merge
+        run: |
+          set -eu
+          git config user.name github-actions[bot]
+          git config user.email 41898282+github-actions[bot]@users.noreply.github.com
+          git remote add upstream https://github.com/robertnisipeanu/idrive-apps.git
+          git fetch --no-tags upstream main
+          rel=$(git log upstream/main --grep='^release:' -1 --format=%H)
+          if git merge-base --is-ancestor "$rel" HEAD; then
+            echo "up to date with upstream $(git log -1 --format='%h %s' "$rel")"
+            echo "changed=0" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          # upstream's release tags (stamp finds each component's last release by
+          # them); a tag this fork already holds for its own release is kept
+          git fetch upstream 'refs/tags/*:refs/tags/*' || true
+          git merge --no-edit -X theirs "$rel" -m "sync: upstream $(git log -1 --format=%s "$rel")"
+          # the safe area, whatever the merge did
+          sed -i 's/^var SAFE_DEFAULT = { x: [0-9]*, y: 72, w: 504, h: 368 };.*/var SAFE_DEFAULT = { x: 380, y: 72, w: 504, h: 368 };   \/\/ Yandex Maps: guidance arrow centred (was 286)/' native/waze-on-cluster/patch/carplay_patch.js
+          sed -i "s/^const SAFE = '504x368+[0-9]*+72';.*/const SAFE = '504x368+380+72';   \/* Yandex Maps; matches carplay_patch.js SAFE_DEFAULT *\//" apps/robertn_waze_cluster/src/waze_cluster_control.js
+          sed -i "s/this.safe = msg.panel === 'high' ? '504x368+[0-9]*+72'/this.safe = msg.panel === 'high' ? '504x368+380+72'/" apps/robertn_waze_cluster/tools/fakes.js
+          sed -i "s/assert.strictEqual(SAFE, '504x368+[0-9]*+72')/assert.strictEqual(SAFE, '504x368+380+72')/" apps/robertn_waze_cluster/tools/test_control.js
+          grep -q "x: 380, y: 72" native/waze-on-cluster/patch/carplay_patch.js
+          grep -q "504x368+380+72" apps/robertn_waze_cluster/src/waze_cluster_control.js
+          git add -A
+          git diff --cached --quiet || git commit -m "sync: keep Yandex safe area x 380"
+          echo "changed=1" >> "$GITHUB_OUTPUT"
+
+      - name: Test
+        if: steps.merge.outputs.changed == '1'
+        run: |
+          node apps/robertn_waze_cluster/tools/test_control.js
+          node apps/robertn_waze_cluster/tools/test_page.js
+
+      - name: Push and release
+        if: steps.merge.outputs.changed == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" push origin HEAD:refs/heads/main
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" push origin --tags || true
+          gh workflow run release.yml --ref main -f components="waze-on-cluster robertn_waze_cluster" -f dry_run=false
