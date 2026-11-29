@@ -150,7 +150,7 @@ var RES_DEFAULT = { w: 1088, h: 480, mmw: 138, mmh: 61 };
  * below the native model badge. Other --res sizes scale it. The
  * safe area 0.10.6 wrote (476x306 at 306,72) reads as patched, and the patch
  * rewrites it. */
-var SAFE_DEFAULT = { x: 433, y: 72, w: 504, h: 368 };   // Yandex Maps: guidance arrow centred (was 286)
+var SAFE_DEFAULT = { x: 380, y: 72, w: 504, h: 368 };   // Yandex Maps: guidance arrow centred (was 286)
 var EDITS = ['variant', 'sink', 'selfstart', 'res'];
 var URL_EDITS = ['mapurl', 'showui'];
 
