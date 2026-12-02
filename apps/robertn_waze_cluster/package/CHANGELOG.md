@@ -9,6 +9,9 @@ Yandex Maps build: the cluster safe area moves to x 380 (from 433), measured on 
 ## 0.6.20
 
 Yandex Maps build (sashkosanta-web fork): the cluster safe area sits at x 433 instead of 286, so Yandex Maps keeps its position arrow in the middle of the cluster map.
+## 0.6.20
+
+The app opens faster and uses less background CPU and memory by preparing the Logs QR code only when Logs is opened and backing off driver-profile checks when no user is signed in.
 
 ## 0.6.19
 

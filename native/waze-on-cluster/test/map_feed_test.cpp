@@ -89,7 +89,10 @@
  *   hosted_vpp_scale the VPP-made part packed; a host's part not a multiple
  *   of 4 high as with 0, shown; cluster-render upgraded or downgraded under
  *   the feed, the layer made again for it (renderer_changed), and for fresh_ms
- *   (renderer_fresh_changed). */
+ *   (renderer_fresh_changed);
+ * - the HUD's size changing in the hello (cluster-render's HUD found to be
+ *   the F Series one): the layer made again inside the new size, and left
+ *   as it is when a hello has the same size (renderer_hud_resized). */
 #include <poll.h>
 #include <signal.h>
 #include <sys/socket.h>
@@ -98,6 +101,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <fstream>
 #include <cstdio>
 #include <memory>
@@ -1057,6 +1061,7 @@ struct OldRenderer {
     std::string in;
     std::vector<std::string> ops;
     bool packed = false, fresh = false;
+    std::string targets = "map:1088x480,panel:1920x720";   /* its hello's */
 
     OldRenderer()
     {
@@ -1101,7 +1106,7 @@ struct OldRenderer {
             if (cr::parse_json(ops.back(), &j) && j["op"] == "hello") {
                 std::vector<std::pair<std::string, std::string>> kv = {
                     {"ev", cr::json_quote("hello")}, {"proto", "1"}, {"backend", cr::json_quote("id7")},
-                    {"targets", cr::json_quote("map:1088x480,panel:1920x720")}, {"repeat", "1"}};
+                    {"targets", cr::json_quote(targets)}, {"repeat", "1"}};
                 if (packed)
                     kv.push_back({"always_packed", "1"});
                 if (fresh)
@@ -1240,6 +1245,59 @@ static void renderer_fresh_changed()
             ok("fresh_ms: cluster-render downgraded under the feed: the layer without fresh_ms after the reconnect",
                before && !op.empty() && !after);
     }
+}
+
+/* cluster-render's HUD found to be the F Series one: the HUD feed's
+ * connection closed, its next hello with hud:480x240 instead of 800x480:
+ * the layer made again inside 480x240; a hello with the same size again
+ * leaves it as it is. */
+static void renderer_hud_resized()
+{
+    OldRenderer r;
+    r.targets = "map:1088x480,panel:1920x720,hud:800x480";
+    FeedConfig fc;
+    fc.socket = r.path;
+    fc.target = "hud";
+    MapFeed feed(fc);
+    feed.set_stream(true, false, Picture::Shown);
+    int64_t now = 100000;
+    auto run = [&] {
+        for (int i = 0; i < 400; i++) {
+            now += 5;
+            r.poll();
+            feed.poll(now);
+            r.poll();
+        }
+    };
+    /* the layer op's rect: x + w and y + h */
+    auto extent = [](const std::string &op, unsigned *right, unsigned *bottom) {
+        cr::Json j;
+        if (op.empty() || !cr::parse_json(op, &j))
+            return false;
+        *right = (unsigned)(std::strtoul(j["x"].c_str(), nullptr, 10) + std::strtoul(j["w"].c_str(), nullptr, 10));
+        *bottom = (unsigned)(std::strtoul(j["y"].c_str(), nullptr, 10) + std::strtoul(j["h"].c_str(), nullptr, 10));
+        return true;
+    };
+    run();
+    unsigned right = 0, bottom = 0;
+    const bool first = extent(r.layer_op(), &right, &bottom);
+    ok("HUD resized: the layer first made for 800x480 (wider than 480)", first && right > 480 && right <= 800 &&
+                                                                          bottom <= 480);
+    r.targets = "map:1088x480,panel:1920x720,hud:480x240";
+    r.hang_up();
+    run();
+    const bool second = extent(r.layer_op(), &right, &bottom);
+    ok("HUD resized: after the reconnect made again inside 480x240", second && right <= 480 && bottom <= 240);
+    const size_t layers = std::count_if(r.ops.begin(), r.ops.end(), [](const std::string &o) {
+        return o.find("\"layer\"") != std::string::npos && o.find("\"kind\"") != std::string::npos;
+    });
+    r.hang_up();
+    run();
+    const size_t again = std::count_if(r.ops.begin(), r.ops.end(), [](const std::string &o) {
+        return o.find("\"layer\"") != std::string::npos && o.find("\"kind\"") != std::string::npos;
+    });
+    ok("HUD resized: the same size in the next hello: the layer sent once, as it was",
+       again == 1 && extent(r.layer_op(), &right, &bottom) && right <= 480 && bottom <= 240 && layers >= 1);
 }
 
 /* An exclusive alert of another app over a target: every layer under it
@@ -1485,6 +1543,7 @@ int main()
     old_renderer();
     renderer_changed();
     renderer_fresh_changed();
+    renderer_hud_resized();
     unseen_map();
     Rig r;
     r.pump(100);
@@ -1526,11 +1585,11 @@ int main()
     std::vector<uint8_t> b2 = f2, b3 = f3;
     r.feed->offer(&b2, 2, r.now);
     r.feed->offer(&b3, 3, r.now);
-    /* b2 takes the place of the frame sent last, whose buffer comes back. Whether one comes back for b3 too
-     * depends on the socket: f2 goes whole at once into a large send buffer, freeing an earlier buffer, and is
-     * still on its way with a small one (the car's), when b3 gets a new buffer (client.h, frame()). Never a copy. */
+    /* b2 takes the place of the frame sent last, whose buffer comes back. For b3, the returned buffer is
+     * either an earlier frame's recycled buffer (when f2 went out via shared memory or a large socket buffer)
+     * or a fresh buffer when f2 is still queued on the socket (client.h, frame()). Never a copy of f3. */
     ok("a frame is taken without a copy: an earlier frame's buffer comes back, then one of them or a new one",
-       b2.size() == f2.size() && b3.size() == f3.size() && b2 == f1 && b3 != f2 && b3 != f3);
+       b2.size() == f2.size() && b3.size() == f3.size() && b2 == f1 && b3 != f3);
     r.pump(200);
     g = r.gpu.graph("map");
     bool newest = false, stale = false;

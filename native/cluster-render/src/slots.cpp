@@ -279,6 +279,7 @@ bool SlotManager::fall_back(int i, const std::string &why, int64_t now_ms)
     specs_[i].scene_id = specs_[i].fallback_scene_id;
     specs_[i].fallback_scene_id = 0;
     t.ladder = 0;
+    status_gen_++;
     return true;
 }
 
@@ -436,6 +437,7 @@ void SlotManager::move_hold(int i, uint64_t slot, const std::string &why, int64_
         note_loss(i, "moved with the box to another slot", now_ms, true);
     take_down(i, now_ms);
     spec.slot = slot;
+    status_gen_++;
     t.verdict = false;
     t.removed_ms = -1;
     t.not_ready = 0;
@@ -447,6 +449,76 @@ void SlotManager::move_hold(int i, uint64_t slot, const std::string &why, int64_
         set(i, TargetState::Waiting, Holder::None, st.reason, now_ms, st.retry_ms);
     else
         set(i, TargetState::Idle, Holder::None, "", now_ms);
+}
+
+void SlotManager::end_alt(int i, const char *why)
+{
+    TargetSpec &spec = specs_[i];
+    if (!spec.alt_slot)
+        return;
+    log_info("target %s: stays in slot 0x%llx for the rest of the process, no move to 0x%llx: %s; slot 0x%llx %s",
+             spec.name.c_str(), (unsigned long long)spec.slot, (unsigned long long)spec.alt_slot, why,
+             (unsigned long long)spec.slot, rows_text(spec.slot).c_str());
+    spec.alt_slot = 0;
+    t_[i].alt_since_ms = -1;
+    status_gen_++;
+}
+
+void SlotManager::end_alts(const char *why)
+{
+    for (size_t i = 0; i < specs_.size(); i++)
+        end_alt((int)i, why);
+}
+
+void SlotManager::check_alt(int i, int64_t now_ms)
+{
+    TargetSpec &spec = specs_[i];
+    Target &t = t_[i];
+    if (!spec.alt_slot)
+        return;
+    const int own = slot_status(spec.slot), alt = slot_status(spec.alt_slot);
+    if (own > 0) {
+        end_alt(i, "its slot reported enabled");
+        return;
+    }
+    if (alt <= 0) {
+        t.alt_since_ms = -1;
+        return;
+    }
+    if (t.alt_since_ms < 0)
+        t.alt_since_ms = now_ms;
+    if (now_ms - t.alt_since_ms < kAltMs)
+        return;
+    std::string yields;
+    char b[24];
+    for (uint64_t s : spec.alt_yield_slots) {
+        std::snprintf(b, sizeof b, "0x%llx", (unsigned long long)s);
+        yields += (yields.empty() ? "" : ",") + std::string(b);
+    }
+    log_info("target %s: moves to its alternate slot 0x%llx, %ux%u, yield slots %s, for the rest of the process: the "
+             "slot table has reported it enabled and slot 0x%llx %s for %lld ms, 0x%llx never enabled since the start; "
+             "slot 0x%llx %s",
+             spec.name.c_str(), (unsigned long long)spec.alt_slot, spec.alt_width, spec.alt_height,
+             yields.empty() ? "none" : yields.c_str(), (unsigned long long)spec.slot,
+             own < 0 ? "not listed" : "disabled", (long long)(now_ms - t.alt_since_ms),
+             (unsigned long long)spec.slot, (unsigned long long)spec.alt_slot, rows_text(spec.alt_slot).c_str());
+    take_down(i, now_ms);
+    drop_scene(i);
+    /* A new target, every count from 0, nothing wanted: its clients' layers
+     * are of the old size until they connect again; the next pass's wants
+     * are of what is left. */
+    Target fresh;
+    fresh.since_ms = now_ms;
+    t = fresh;
+    spec.alt_from = spec.slot;
+    spec.slot = spec.alt_slot;
+    spec.width = spec.alt_width;
+    spec.height = spec.alt_height;
+    spec.yield_slots = spec.alt_yield_slots;
+    spec.alt_slot = 0;
+    status_gen_++;
+    if (on_retarget)
+        on_retarget(i, now_ms);
 }
 
 void SlotManager::note_ahead(int i)
@@ -521,6 +593,8 @@ void SlotManager::log_incident(int i, TargetState s, Holder h, const std::string
     log_warn("INCIDENT target %s lost: %s%s, since-shown %lld s", specs_[i].name.c_str(), why.c_str(), budget.c_str(),
              (long long)(t.incident_shown_ms / 1000));
     t.incident_logged = true;
+    if (s == TargetState::Unavailable)
+        gone_logged_ = true;
 }
 
 void SlotManager::set(int i, TargetState s, Holder h, const std::string &reason, int64_t now_ms, int64_t retry_ms)
@@ -560,6 +634,8 @@ void SlotManager::set(int i, TargetState s, Holder h, const std::string &reason,
                  target_state_name(s), target_state_name(st.state), reason.empty() ? "" : ": ", reason.c_str(),
                  (unsigned long long)specs_[i].scene_id, (unsigned long long)specs_[i].slot,
                  rows_text(specs_[i].slot).c_str());
+    if (st.state != s || st.holder != h || st.reason != reason)
+        status_gen_++;
     if (st.state != s)
         t_[i].since_ms = now_ms;
     st.state = s;
@@ -586,6 +662,7 @@ void SlotManager::take_down(int i, int64_t now_ms)
     t.still_mapped_ms = -1;
     t.unmapped_ms = -1;
     t.status.rendering = Rendering::None;
+    status_gen_++;
 }
 
 void SlotManager::drop_scene(int i)
@@ -596,6 +673,7 @@ void SlotManager::drop_scene(int i)
     subs_.erase(specs_[i].scene_id);
     t_[i].scene = false;
     t_[i].resend_due = false;
+    status_gen_++;
 }
 
 void SlotManager::republish(int i, int64_t now_ms)
@@ -607,6 +685,7 @@ void SlotManager::republish(int i, int64_t now_ms)
     scenes_->unpublish(spec);
     subs_[spec.scene_id] = Subscribers();   /* its renderer subscribes again */
     t.scene_ms = now_ms;
+    status_gen_++;
     std::string err;
     if (scenes_->publish(spec, &err))
         return;
@@ -691,6 +770,7 @@ bool SlotManager::prepare(int i, int64_t now_ms)
         t.scene_ms = now_ms;
         t.fresh_retries = 0;
         subs_[spec.scene_id] = Subscribers();
+        status_gen_++;
     }
     auto r = released_.find(spec.scene_id);
     if (r != released_.end()) {
@@ -945,9 +1025,13 @@ void SlotManager::drop_kept(const char *why, int64_t now_ms)
 
 void SlotManager::on_availability(bool up, int64_t now_ms)
 {
+    if (!slots_.empty())
+        status_gen_++;
     slots_.clear();
     away_.clear();
     disabled_.clear();
+    for (Target &t : t_)
+        t.alt_since_ms = -1;   /* the reports start over */
     if (up) {
         available_since_ms_ = now_ms;
         boot_hold_ = port_->slot_table();
@@ -976,6 +1060,7 @@ void SlotManager::on_availability(bool up, int64_t now_ms)
     }
     for (Target &t : t_)
         t.verdict = false;
+    gone_logged_ = false;
     /* The display is gone, and with it every mapping: nothing to release. */
     for (size_t i = 0; i < t_.size(); i++) {
         t_[i].requested = false;
@@ -988,6 +1073,9 @@ void SlotManager::on_availability(bool up, int64_t now_ms)
         set((int)i, t_[i].wanted ? TargetState::Unavailable : TargetState::Idle, Holder::None,
             t_[i].wanted ? "display service not available" : "", now_ms);
     }
+    if (gone_logged_ && on_display_gone)
+        on_display_gone(now_ms);
+    gone_logged_ = false;
 }
 
 void SlotManager::on_shown(uint64_t scene_id, int64_t now_ms)
@@ -1004,6 +1092,7 @@ void SlotManager::on_shown(uint64_t scene_id, int64_t now_ms)
     charge_resend(i, now_ms);
     t_[i].lost_parked = false;
     t_[i].unmapped_ms = -1;
+    end_alt(i, "shown there");
     set(i, TargetState::Shown, Holder::Us, "", now_ms);
     Target &t = t_[i];
     t.remap = t.from_load = t.lock_takeover = false;
@@ -1391,8 +1480,16 @@ void SlotManager::on_slots(const std::vector<SlotInfo> &slots, int64_t now_ms)
                 parked.push_back(Parked{(int)i, s.content, was});
         }
     }
-    for (auto &kv : rows)
-        slots_[kv.first].swap(kv.second);
+    for (auto &kv : rows) {
+        std::vector<SlotInfo> &dst = slots_[kv.first];
+        bool same = dst.size() == kv.second.size();
+        for (size_t k = 0; same && k < dst.size(); k++)
+            same = dst[k].status == kv.second[k].status && dst[k].content == kv.second[k].content &&
+                   dst[k].klass == kv.second[k].klass && dst[k].map_status == kv.second[k].map_status;
+        if (!same)
+            status_gen_++;
+        dst.swap(kv.second);
+    }
     for (const auto &mv : moves)
         move_hold(mv.first, mv.second.first, mv.second.second, now_ms);
     /* A hold's contents ahead of ours: joined while it acquires, left once
@@ -1556,6 +1653,7 @@ void SlotManager::tick(int64_t now_ms)
 
     for (size_t k = 0; k < specs_.size(); k++) {
         const int i = (int)k;
+        check_alt(i, now_ms);
         Target &t = t_[i];
         const TargetSpec &spec = specs_[i];
         if (!t.wanted && !loads(i))
@@ -1864,6 +1962,8 @@ int64_t SlotManager::wake_in_ms(int64_t now_ms) const
         }
         if (t.unmapped_ms >= 0)
             at(t.unmapped_ms + kNotMappedMs);
+        if (specs_[i].alt_slot && t.alt_since_ms >= 0)
+            at(t.alt_since_ms + kAltMs);
         auto r = released_.find(specs_[i].scene_id);
         if ((t.wanted || loads((int)i)) && r != released_.end() && !settled((int)i, now_ms))
             at(r->second + kConfirmMs);
@@ -1876,7 +1976,7 @@ bool SlotManager::at_rest() const
     for (size_t i = 0; i < specs_.size(); i++) {
         const Target &t = t_[i];
         if (t.status.state != TargetState::Idle || t.wanted || loads((int)i) || t.requested || t.loaded || t.kept ||
-            t.remap || t.unmapped_ms >= 0 || t.verdict)
+            t.remap || t.unmapped_ms >= 0 || t.verdict || (specs_[i].alt_slot && t.alt_since_ms >= 0))
             return false;
     }
     return true;
@@ -1914,6 +2014,7 @@ void SlotManager::verify(int i, int64_t now_ms)
                      spec.name.c_str());
         }
         st.rendering = r;
+        status_gen_++;
     }
     if (r != Rendering::Checking || st.state != TargetState::Shown || now_ms - t.check_ms < kVerifyMs ||
         !spec.follows.empty())
@@ -2008,6 +2109,7 @@ void SlotManager::on_subscription(uint64_t scene, bool subscribed, bool unknown,
                                   int64_t now_ms)
 {
     sub_lines_++;
+    status_gen_++;
     const int i = by_published(scene);
     const std::string who = guid.empty() ? std::string("(no guid)") : guid;
     const char *what = subscribed ? "subscribed to" : "unsubscribed from";
@@ -2041,6 +2143,7 @@ void SlotManager::on_renderer_gone(const std::string &guid, int64_t now_ms)
 {
     for (auto &kv : subs_)
         if (kv.second.erase(guid)) {
+            status_gen_++;
             const int i = by_published(kv.first);
             if (i >= 0)
                 t_[i].watch_ms = now_ms;
