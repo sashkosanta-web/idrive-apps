@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.14.27
+
 Yandex Maps build synced with upstream waze-on-cluster 0.14.26; the default CarPlay safe area stays 504x368 at (380, 72).
 
 ## 0.14.23
