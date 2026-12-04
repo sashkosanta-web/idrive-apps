@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Yandex Maps build synced with upstream (waze-on-cluster@0.14.28); the safe area stays at x 380.
+
 ## 0.6.22
 
 Yandex Maps build synced with upstream (robertn_waze_cluster 0.6.20 / waze-on-cluster 0.14.26); the cluster safe area stays at x 380.
