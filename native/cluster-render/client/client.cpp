@@ -173,7 +173,7 @@ void Client::disconnect(int64_t now_ms)
     }
     for (auto &kv : layers_)
         kv.second.sent = false;
-    repeats_ = always_packed_ = preload_ = others_fps_ = render_state_ = samplers_ = host_layers_ = host_hide_ = fresh_ms_ = canvas_ = curves_ = nodes_ = draw_ = instances_ = cube_ = values_ = shm_frames_ = bin_slot_ = scene_anim_ = over_order_ = text_ = false;
+    repeats_ = always_packed_ = preload_ = others_fps_ = render_state_ = samplers_ = host_layers_ = host_hide_ = host_layout_ = host_card_ = fresh_ms_ = canvas_ = curves_ = nodes_ = draw_ = instances_ = cube_ = values_ = shm_frames_ = bin_slot_ = scene_anim_ = over_order_ = text_ = false;
     shm_.clear();
     shm_due_.clear();
     if (cur_fd_ >= 0)
@@ -184,6 +184,11 @@ void Client::disconnect(int64_t now_ms)
         fps_cap_app.clear();
         if (on_fps_cap)
             on_fps_cap(0, "");
+    }
+    if (!quarantine.empty()) {
+        quarantine.clear();
+        if (on_quarantine)
+            on_quarantine("");
     }
     cur_.clear();
     cur_px_.clear();
@@ -264,6 +269,8 @@ void Client::read_events()
             samplers_ = j["samplers"] == "1";
             host_layers_ = j["host_layers"] == "1";
             host_hide_ = j["host_hide"] == "1";
+            host_layout_ = j["host_layout"] == "1";
+            host_card_ = j["host_card"] == "1";
             fresh_ms_ = j["fresh_ms"] == "1";
             canvas_ = j["canvas"] == "1";
             curves_ = j["curves"] == "1";
@@ -328,6 +335,10 @@ void Client::read_events()
         } else if (ev == "budget" && on_budget) {
             on_budget((unsigned)std::strtoul(j["cap_kb_per_s"].c_str(), nullptr, 10),
                       (unsigned)std::strtoul(j["max_kb_per_s"].c_str(), nullptr, 10), j["reason"]);
+        } else if (ev == "quarantine") {
+            quarantine = j["reason"].empty() ? std::string("quarantined") : j["reason"];
+            if (on_quarantine)
+                on_quarantine(quarantine);
         } else if (ev == "fps_cap") {
             fps_cap = (unsigned)std::strtoul(j["fps"].c_str(), nullptr, 10);
             fps_cap_app = fps_cap ? j["app"] : std::string();
@@ -343,13 +354,15 @@ void Client::read_events()
             h.target = j["target"];
             h.into = j["into"];
             h.shown = j["shown"] == "1";
-            int *ints[] = {&h.x, &h.y, &h.src_x, &h.src_y};
-            unsigned *sizes[] = {&h.w, &h.h, &h.src_w, &h.src_h};
-            const char *const ik[] = {"x", "y", "src_x", "src_y"}, *const sk[] = {"w", "h", "src_w", "src_h"};
-            for (int i = 0; i < 4; i++) {
+            h.layout = j["layout"];
+            int *ints[] = {&h.x, &h.y, &h.src_x, &h.src_y, &h.card_x, &h.card_top, &h.card_bottom};
+            unsigned *sizes[] = {&h.w, &h.h, &h.src_w, &h.src_h, &h.card_w};
+            const char *const ik[] = {"x", "y", "src_x", "src_y", "card_x", "card_top", "card_bottom"},
+                       *const sk[] = {"w", "h", "src_w", "src_h", "card_w"};
+            for (int i = 0; i < 7; i++)
                 *ints[i] = (int)std::strtol(j[ik[i]].c_str(), nullptr, 10);
+            for (int i = 0; i < 5; i++)
                 *sizes[i] = (unsigned)std::strtoul(j[sk[i]].c_str(), nullptr, 10);
-            }
             if (h.into.empty())
                 hosts.erase(h.target);
             else
@@ -461,14 +474,14 @@ void Client::write_out()
 
 void Client::queue(const std::string &json)
 {
-    if (fd_ < 0)
+    if (fd_ < 0 || !quarantine.empty())   /* quarantined: the service drops it */
         return;
     ctl_.push_back(encode(kJson, json));
 }
 
 void Client::queue_message(const std::string &msg)
 {
-    if (fd_ >= 0)
+    if (fd_ >= 0 && quarantine.empty())   /* quarantined: the service drops it */
         ctl_.push_back(msg);
 }
 
@@ -510,7 +523,8 @@ std::vector<std::pair<std::string, std::string>> Client::fields(const char *op, 
         {"visible", flag(lo.visible)},   {"exclusive", flag(lo.exclusive)},
         {"prewarm", flag(lo.prewarm)},   {"preload", flag(lo.preload)},
         {"contend", flag(lo.contend)},   {"guide_hold", flag(lo.guide_hold)},
-        {"yield", flag(lo.yield)},       {"opacity", num(lo.opacity)}};
+        {"yield", flag(lo.yield)},       {"remember", flag(lo.remember)},
+        {"opacity", num(lo.opacity)}};
     if (lo.w && lo.h) {
         kv.push_back({"w", num(lo.w)});
         kv.push_back({"h", num(lo.h)});
@@ -649,6 +663,8 @@ std::string Client::layer_json(uint32_t ref, const Layer &l) const
         kv.push_back({"dirty_threshold", num(l.vo.dirty_threshold)});
         kv.push_back({"settle_ms", num(l.vo.settle_ms)});
         kv.push_back({"pan_blocks", flag(l.vo.pan_blocks)});
+        if (l.vo.map_updates)
+            kv.push_back({"map_updates", "1"});
         kv.push_back({"stall_ms", num(l.vo.stall_ms)});
         if (l.vo.always_packed)   /* only when set: a layer without it is written exact */
             kv.push_back({"always_packed", "1"});
@@ -986,6 +1002,8 @@ std::string Client::host_json(const std::pair<std::string, std::string> &by, con
         {"y", num(h.y)},            {"w", num(h.w)}, {"h", num(h.h)},                  {"shown", flag(h.shown)}};
     if (h.hide)
         kv.push_back({"hide", "1"});
+    if (!h.layout.empty())
+        kv.push_back({"layout", json_quote(h.layout)});
     if (h.src_w && h.src_h)
         kv.insert(kv.end(), {{"src_x", num(h.src_x)}, {"src_y", num(h.src_y)}, {"src_w", num(h.src_w)},
                              {"src_h", num(h.src_h)}});
@@ -993,6 +1011,10 @@ std::string Client::host_json(const std::pair<std::string, std::string> &by, con
         kv.insert(kv.end(), {{"edge_top", num(h.edge_top)}, {"edge_bottom", num(h.edge_bottom)},
                              {"edge_fade", num(h.edge_fade)}, {"edge_dim", num(h.edge_dim)},
                              {"edge_blur", num(h.edge_blur)}});
+    if (h.card_w)
+        kv.insert(kv.end(), {{"card_x", num(h.card_x)}, {"card_top", num(h.card_top)}, {"card_w", num(h.card_w)}});
+    if (h.card_w && h.card_bottom)
+        kv.push_back({"card_bottom", num(h.card_bottom)});
     return json_object(kv);
 }
 
