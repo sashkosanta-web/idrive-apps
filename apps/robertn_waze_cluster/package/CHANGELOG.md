@@ -17,6 +17,23 @@ Yandex Maps build: the cluster safe area moves to x 380 (from 433), measured on 
 ## 0.6.20
 
 Yandex Maps build (sashkosanta-web fork): the cluster safe area sits at x 433 instead of 286, so Yandex Maps keeps its position arrow in the middle of the cluster map.
+## 0.11.7
+
+- Keep the turn box, head-up display settings and log capture controls in sync across reconnections and driver changes.
+
+## 0.11.6
+
+On iDrive 8, the cluster map status follows the native CarPlay stream
+even when the display patch is off.
+
+## 0.11.5
+
+Keep the map destination in sync with quick selections. Refresh driver settings and restart status when you return to the page.
+
+## 0.11.4
+
+Maintenance update for the map controls. Your driver profiles and map settings stay as you set them.
+
 ## 0.11.3
 
 On iDrive 8, the two checkboxes that do not work there are gone: **Hide

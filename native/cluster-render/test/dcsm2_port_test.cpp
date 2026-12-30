@@ -45,28 +45,10 @@
 #include "../src/dcsm2_port.h"
 #include "../src/log.h"
 #include "dcsm/dcsm_client.h"
+#include "test_calls.h"
+#include "test_ok.h"
 
 using namespace crs;
-
-static int failures;
-static std::vector<std::string> calls;
-
-static void ok(const char *name, bool cond)
-{
-    std::printf("%-4s %s\n", cond ? "ok" : "FAIL", name);
-    if (!cond) failures++;
-}
-
-static bool calls_are(const std::string &want)
-{
-    std::string got;
-    for (auto &c : calls) got += (got.empty() ? "" : "; ") + c;
-    calls.clear();
-    if (got == want)
-        return true;
-    std::printf("     got  \"%s\"\n     want \"%s\"\n", got.c_str(), want.c_str());
-    return false;
-}
 
 static std::string hex(uint64_t v)
 {
@@ -503,8 +485,12 @@ static void confirmation()
     r.map_asked(false);
     r.port.on_map_status(kMap, 0, dcsm::E_MAP_STATUS_MAPPED_FOREGROUND, r.now);
     r.m.want(0, false, false);
-    while (r.m.status(0).state != TargetState::Idle)
+    for (int i = 0; i < 300 && r.m.status(0).state != TargetState::Idle; i++)
         r.tick();
+    if (r.m.status(0).state != TargetState::Idle) {
+        ok("release reached idle within 3 s", false);
+        return;
+    }
     ok("released: unmapped and unfetched, not confirmed yet",
        calls_are("unmap 0x10004f0; unfetch 0x10004f0") && !r.port.confirmed(map));
     r.reply(dcsm::kReqUnmapContent, true, dcsm::E_DCSM_OK, "E_DCSM_OK");

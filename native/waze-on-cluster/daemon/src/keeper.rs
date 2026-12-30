@@ -71,6 +71,7 @@ use crate::sys::*;
 
 const FILES: usize = 10;
 const FILE_MAX: usize = 384 * 1024;
+const INPUT_MAX: usize = 64 * 1024;
 const LINE_MAX: usize = 1024;
 const RATE: f64 = 256.0 * 1024.0;
 const PENDING_MAX: usize = 256 * 1024;
@@ -1201,7 +1202,7 @@ fn run(k: &mut K, lp: &mut Lp<K>, follow: bool, mut on_entry: OnEntry, ended: En
     }
     args.extend(["+", "_PID=1", "+", "_TRANSPORT=kernel"].iter().map(|s| s.to_string()));
     let o = ExecOpts {
-        out_line_max: 64 * LINE_MAX,
+        out_line_max: INPUT_MAX,
         on_out_line: Some(Box::new(move |k: &mut K, lp: &mut Lp<K>, l: &[u8]| {
             if let Some(e) = Json::parse(&utf8(l)) {
                 if e.truthy() {
@@ -1230,9 +1231,6 @@ fn run(k: &mut K, lp: &mut Lp<K>, follow: bool, mut on_entry: OnEntry, ended: En
 
 fn quit(k: &mut K, lp: &mut Lp<K>) {
     k.quitting = true;
-    if let Some(t) = k.flush_timer.take() {
-        lp.cancel(t);
-    }
     if let Some(t) = k.keep_timer.take() {
         lp.cancel(t);
     }
@@ -1296,9 +1294,9 @@ pub fn main() -> ! {
         std::process::exit(2);
     }
     let proc = env("WOC_PROC", "/proc");
-    let cfg_dir = cfg.dir.clone();
     let mut k = K {
         ring: Ring::new(&cfg.dir),
+        sample_ring: Ring::named(&cfg.dir, "samples.log", SAMPLE_FILES, SAMPLE_FILE_MAX),
         p,
         cfg,
         tool_limit: Limiter::new(RATE / 2.0),
@@ -1316,7 +1314,6 @@ pub fn main() -> ! {
         last_keep: f64::NEG_INFINITY,
         sampler: LoadSampler { proc, state: env("WOC_DEPLOY_STATE", "/var/opt/mgu-deploy/state.json"), prev: None },
         samples: Sampler::new(Roots::from_env()),
-        sample_ring: Ring::named(&cfg_dir, "samples.log", SAMPLE_FILES, SAMPLE_FILE_MAX),
     };
     let mut lp: Lp<K> = Lp::new();
     if let Err(e) = k.ring.trim() {

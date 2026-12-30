@@ -17,7 +17,7 @@
 'use strict';
 var cp = require('child_process');
 var fs = require('fs');
-var net = require('net');
+var request = require('./patchd_request.js');
 var path = require('path');
 var tmp = require('./tmp.js');
 
@@ -35,7 +35,7 @@ fs.writeFileSync(SYSTEMCTL, '#!/bin/sh\necho "Environment="\necho "User=cpuser"\
 fs.writeFileSync(PASSWD, 'root:x:0:0::/:/bin/sh\ncpuser:x:' + UID + ':' + GID + '::/:/bin/false\n');
 
 fs.mkdirSync(path.join(dir, 'proc', String(process.pid)), { recursive: true });
-var ENV = Object.assign({}, process.env, {
+var ENV = require('./patchd_env.js')(dir, {
     WOC_PROC: path.join(dir, 'proc'),
     WOC_PATCH_SOCK: SOCK,
     WOC_PATCH_GROUP: '',
@@ -44,19 +44,6 @@ var ENV = Object.assign({}, process.env, {
     WOC_PRELOAD_DIR: RUN,
     WOC_SYSTEMCTL: SYSTEMCTL,
     WOC_PASSWD: PASSWD,
-    WOC_CARPLAY: path.join(dir, 'no-carplay'),
-    WOC_STREAM_STATE: path.join(dir, 'no-stream.json'),
-    WOC_RESYNC_FILE: path.join(dir, 'resync.json'),
-    WOC_RECMGR_CONF: path.join(dir, 'no-recmgr'),
-    WOC_RECMGR_AT_BOOT: path.join(dir, 'no-recmgr-at-boot.json'),
-    WOC_PROC_STAT: path.join(dir, 'no-stat'),
-    WOC_BOOT_ID: path.join(dir, 'no-boot-id'),
-    WOC_MOUNT: path.join(dir, 'no-mount'),
-    WOC_PROC_MOUNTS: path.join(dir, 'no-mounts'),
-    WOC_CAPTURE_SOCK: path.join(dir, 'no-capture.sock'),
-    WOC_DLT_RECEIVE: path.join(dir, 'no-dlt-receive'),
-    WOC_DLT_RETRY_MS: '600000',
-    WOC_REMOUNT_LOCK: path.join(dir, 'remount.lock')
 });
 var out = '';
 function start() {
@@ -78,26 +65,8 @@ function ok(name, cond) {
     process.stdout.write((cond ? 'ok   ' : 'FAIL ') + name + '\n');
 }
 
-/* A client keeping every message. */
 function client() {
-    var c = { msgs: [], buf: '' };
-    c.s = net.connect(SOCK);
-    c.s.setEncoding('utf8');
-    c.s.on('data', function (d) {
-        c.buf += d;
-        var lines = c.buf.split('\n');
-        c.buf = lines.pop();
-        lines.forEach(function (l) { try { c.msgs.push(JSON.parse(l)); } catch (e) { /* not ours */ } });
-    });
-    /* The first message from index n on that passes test. */
-    c.wait = async function (what, test, n) {
-        for (var t = 0; t < 8000; t += 20) {
-            var m = c.msgs.slice(n || 0).filter(test);
-            if (m.length) return m[0];
-            await sleep(20);
-        }
-        throw new Error('no ' + what);
-    };
+    var c = request.client(SOCK, { interval: 20 });
     /* The reply, and after a change taken, the status that follows it. */
     c.ask = async function (obj) {
         var n = c.msgs.length;
@@ -140,12 +109,17 @@ function report(text) { fs.writeFileSync(STATE, text); }
 
     var r0 = await c.ask({ cmd: 'carplay-view', colours: 'auto' });
     ok('auto: the reply carries it', r0.ok === true && r0.carplay_view.colours === 'auto');
+    var other = client();
+    await other.wait('auto on the second client', function (m) { return m.ev === 'status' && m.carplay_view.colours === 'auto'; });
+    var from = other.msgs.length;
     var r = await c.ask({ cmd: 'carplay-view', colours: 'night' });
     ok('night: the reply carries it', r.ok === true && r.carplay_view.colours === 'night');
     ok('night: saved whole', read(SAVED) === saved('night', 0, false) && mode(SAVED) === 0o644);
     ok('night: handed to the preload', read(SETTINGS) === settings('night'));
-    s = await c.wait('a status after the change', function (m) { return m.ev === 'status' && m.carplay_view.colours === 'night'; });
-    ok('night: a status to every client', !!s);
+    function night(m) { return m.ev === 'status' && m.carplay_view.colours === 'night'; }
+    await c.wait('night after the reply', night, c.msgs.indexOf(r) + 1);
+    await other.wait('night on the second client', night, from);
+    other.s.end();
     var before = fs.statSync(SAVED);
     r = await c.ask({ cmd: 'carplay-view', colours: 'dusk' });
     ok('a colour that is not auto, day or night: refused, nothing written', r.ok === false && !!r.reason &&

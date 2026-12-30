@@ -40,14 +40,6 @@ const BOOT = 'boot-1';
 const PLAN = 'wocplan 1\nbuild-id 00112233\nedit variant 10 0011 2233\nend 1\n';
 const BASE = 0x400000;
 
-function synthetic(seed) {
-    const h = crypto.createHash('sha512').update(seed).digest(), out = Buffer.alloc(65536);
-    for (let i = 0; i < out.length; i++) out[i] = h[i % h.length] ^ (i & 0xff);
-    const patched = Buffer.from(out);
-    [100, 2000, 30000].forEach((o) => { patched[o] ^= 0xff; });
-    return { original: out, patched };
-}
-
 const SYSTEMCTL = `#!/bin/sh
 D=\${0%/*}
 echo "$*" >> "$D/calls"
@@ -111,12 +103,12 @@ function world(impl, opts) {
         fs.utimesSync(p('recmgr.conf'), new Date(Date.now() - 3600e3), new Date(Date.now() - 3600e3));
         fs.writeFileSync(p('proc-stat'), 'cpu 1 2 3\nbtime ' + Math.floor(Date.now() / 1000 - 60) + '\nprocesses 9\n');
     }
-    const w = { dir, p, impl, bin: {}, carplay: p('bin', 'carplay'), aapd: p('bin', 'aapd'), aapdConf: p('bin', 'aapd.conf'), proc: null, patchId: {} };
-    w.bin.carplay = synthetic('carplay');
+    const w = { dir, p, impl, bin: {}, carplay: p('bin', 'carplay'), aapd: p('bin', 'aapd'), aapdConf: p('bin', 'aapd.conf'), patchId: {} };
+    w.bin.carplay = watcher.synthetic('carplay');
     fs.writeFileSync(w.carplay, w.bin.carplay.original, { mode: 0o755 });
     fs.chmodSync(w.carplay, 0o755);
     if (opts.aapd) {
-        fs.writeFileSync(w.aapd, synthetic('aapd').original, { mode: 0o755 });
+        fs.writeFileSync(w.aapd, watcher.synthetic('aapd').original, { mode: 0o755 });
         fs.writeFileSync(w.aapdConf, '{}\n');
     }
     w.env = Object.assign({}, process.env, {
@@ -268,15 +260,13 @@ function outcome(w) {
     const raw = {};
     ['boot-recovery.json', 'aa-boot-recovery.json', 'inmem-carplay.json', 'inmem-aapd.json'].forEach((n) => {
         let t = null;
-        try { t = fs.readFileSync(p2(w, 'var', n), 'utf8'); } catch (e) { return; }
+        try { t = fs.readFileSync(w.p('var', n), 'utf8'); } catch (e) { return; }
         raw[n] = t.split(w.dir).join('<W>').replace(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z/g, '<time>').replace(/ up \d+ s/g, '')
             .replace(/"(at|ino|mtime)":\d+/g, '"$1":<n>');
     });
     return { raw, carplay: st('carplay'), aapd: st('aapd'), record: rec, armed: w.armed(), aaArmed: w.armed('aapd'), started: w.started(),
         carplayFile: sha(fs.readFileSync(w.carplay)) === sha(w.bin.carplay.original) ? 'original' : 'other', log: lines };
 }
-
-function p2(w, ...x) { return path.join(w.dir, ...x); }
 
 const cases = [];
 function test(name, fn, opts) { cases.push({ name, fn, opts }); }
@@ -295,15 +285,18 @@ test('a healthy run of a patch on trial confirms the start and records the patch
     assert(w.armed(), 'still armed');
 }, { healthy: 400 });
 
-test('a crash of a patch not proven where recmgr loaded carplay: turned off at once, carplay started again', async (w) => {
+async function crashUnproven(w) {
     w.inmem({ proven: false, trial: false });
     w.runs('carplay', 'run-1', 4001);
     w.onStart('carplay', 'run-2', 4002);
     w.start();
-    await w.probed();
-    await sleep(200);
+    await w.observed('carplay', 'run-1', 4001);
     w.ends('carplay', 'run-1', 4001, 'crash');
     await until(() => w.started().length > 0, 9000, 'the start');
+}
+
+test('a crash of a patch not proven where recmgr loaded carplay: turned off at once, carplay started again', async (w) => {
+    await crashUnproven(w);
     await sleep(300);
     assert.deepStrictEqual(await w.stop(), { code: 0, signal: null });
     const rec = w.record(), st = w.state('carplay');
@@ -490,47 +483,38 @@ test('aapd\'s patch in memory on trial: a healthy run records it proven and make
 }, { aapd: true, healthy: 400 });
 
 test('recmgr\'s list as it stood in an earlier boot (recmgr-seen.json): a crash turns the patch off and carplay is started again', async (w) => {
-    w.inmem({ proven: false, trial: false });
-    w.runs('carplay', 'run-1', 4001);
-    w.onStart('carplay', 'run-2', 4002);
-    w.start();
-    await w.probed();
-    await sleep(200);
-    w.ends('carplay', 'run-1', 4001, 'crash');
-    await until(() => w.started().length > 0, 9000, 'the start');
+    await crashUnproven(w);
     assert.deepStrictEqual(await w.stop(), { code: 0, signal: null });
     assert(w.record().enabled === false && w.record().future.kept[1] === 'two', JSON.stringify(w.record()));
 }, { recmgr: 'seen' });
 
 test('recmgr\'s list older than the boot (btime): a crash turns the patch off and carplay is started again', async (w) => {
-    w.inmem({ proven: false, trial: false });
-    w.runs('carplay', 'run-1', 4001);
-    w.onStart('carplay', 'run-2', 4002);
-    w.start();
-    await w.probed();
-    await sleep(200);
-    w.ends('carplay', 'run-1', 4001, 'crash');
-    await until(() => w.started().length > 0, 9000, 'the start');
+    await crashUnproven(w);
     assert.deepStrictEqual(await w.stop(), { code: 0, signal: null });
     assert(w.record().enabled === false);
 }, { recmgr: 'btime' });
 
-test('the state lock held by a live process is taken over after 2 s, by a dead one at once; the crash is counted either way', async (w) => {
-    w.inmem({ proven: true, trial: false });
-    w.runs('carplay', 'run-1', 4001);
-    w.start();
-    await w.probed();
-    await sleep(200);
-    const holder = cp.spawn('sleep', ['30']);
-    /* taken as a holder takes it: not while the watcher holds it */
-    await until(() => { try { fs.writeFileSync(w.p('shm', 'boot-recovery.json.lock'), String(holder.pid), { flag: 'wx' }); return true; } catch (e) { return false; } }, 5000, 'the lock');
-    w.ends('carplay', 'run-1', 4001, 'crash');
-    await until(() => { const s = w.state('carplay'); return s && s.arm && s.arm.crashes === 1; }, 8000, 'the crash counted');
-    await until(() => /boot-recovery\.json\.lock held by \d+ for 2000 ms: taken over/.test(w.out), 8000, 'the takeover logged');
-    holder.kill();
-    fs.writeFileSync(w.p('shm', 'aa-boot-recovery.json.lock'), '999999');
-    assert.deepStrictEqual(await w.stop(), { code: 0, signal: null });
-}, { recmgr: false });
+for (const live of [true, false]) {
+    const when = live ? 'a live process after 2 s' : 'a dead process at once';
+    test('the state lock taken over from ' + when + ' and the crash counted', async (w) => {
+        w.inmem({ proven: true, trial: false });
+        w.runs('carplay', 'run-1', 4001);
+        w.start();
+        await until(() => w.state('carplay').arm.ran, 5000, 'the run recorded');
+        const lock = w.p('shm', 'boot-recovery.json.lock');
+        const holder = live ? process.pid : cp.spawnSync('true').pid;
+        assert(holder > 0);
+        await until(() => {
+            try { fs.writeFileSync(lock, String(holder), { flag: 'wx' }); return true; }
+            catch (e) { if (e.code !== 'EEXIST') throw e; return false; }
+        }, 5000, 'the lock');
+        w.ends('carplay', 'run-1', 4001, 'crash');
+        await until(() => w.state('carplay').arm.crashes === 1, live ? 8000 : 1500, 'the crash counted');
+        assert.deepStrictEqual(await w.stop(), { code: 0, signal: null });
+        assert(!fs.existsSync(lock), 'state lock released');
+        assert.strictEqual(w.out.includes('boot-recovery.json.lock held by ' + holder + ' for 2000 ms: taken over'), live, w.out);
+    }, { recmgr: false });
+}
 
 test('the remount lock held by a live process defers recording the trial proven; a dead holder\'s lock is taken over', async (w) => {
     w.inmem({ proven: false, trial: true });
@@ -625,21 +609,17 @@ test('a start due while patchd holds the remount lock waits for it', async (w) =
 /* The native watcher only: killed outright, its boot decision's Node
  * process gets SIGTERM (it ends once no decision is under way), so a
  * restarted watcher never runs beside a leftover one (Linux). */
-async function starterDiesWithWatcher() {
-    if (!process.env.WOC_WATCHER || process.platform !== 'linux') return 'skipped (Linux, the native watcher)';
-    const impl = watcher.implementations().find((x) => x.name === 'native');
+async function starterDiesWithWatcher(impl) {
     const w = world(impl, {});
     const fake = w.p('fake-recovery.js'), pidFile = w.p('starter.pid'), term = w.p('starter.term');
     fs.writeFileSync(fake, 'var fs = require("fs"); fs.writeFileSync(' + JSON.stringify(pidFile) + ', String(process.pid));\n' +
         'process.on("SIGTERM", function () { fs.writeFileSync(' + JSON.stringify(term) + ', "term"); process.exit(0); });\nsetTimeout(function () {}, 30000);\n');
-    w.env.WOC_RECOVERY_JS = fake;
     const c = impl.command(w.env);
     c.env.WOC_RECOVERY_JS = fake;
     const child = cp.spawn(c.file, c.args, { env: c.env, stdio: 'ignore' });
     await until(() => fs.existsSync(pidFile), 5000, 'the starter');
     child.kill('SIGKILL');
     await until(() => fs.existsSync(term), 5000, 'the starter told to end');
-    return 'ok';
 }
 
 async function main() {
@@ -675,11 +655,20 @@ async function main() {
         if (error) failed++;
         console.log(error ? 'FAIL ' + c.name + '\n     ' + (error && error.stack) : 'ok   ' + c.name);
     }
-    if (!only) {
-        try { const r = await starterDiesWithWatcher(); console.log('ok   the boot decision\'s Node process ends with a watcher killed outright: ' + r); ran++; }
-        catch (e) { ran++; failed++; console.log('FAIL the boot decision\'s Node process ends with a watcher killed outright\n     ' + (e && e.stack)); }
+    const starter = "the boot decision's Node process ends with a watcher killed outright";
+    let skipped = 0;
+    if (!only || starter.includes(only)) {
+        const native = impls.find((x) => x.name === 'native');
+        if (!native || process.platform !== 'linux') {
+            console.log('SKIP ' + starter + ' (requires Linux and WOC_WATCHER)');
+            skipped++;
+        } else {
+            ran++;
+            try { await starterDiesWithWatcher(native); console.log('ok   ' + starter); }
+            catch (e) { failed++; console.log('FAIL ' + starter + '\n     ' + (e && e.stack)); }
+        }
     }
-    console.log(`${ran - failed}/${ran} passed`);
+    console.log(`${ran - failed}/${ran} passed, ${skipped} skipped`);
     process.exit(failed ? 1 : 0);
 }
 

@@ -16,7 +16,8 @@
  * With `guide twice` it opens a second session the same way and prints its
  * first line and datagrams too (each session's read before the next, so a
  * socket queue of 10 holds them). With `guide other` the route guidance
- * object's class implements another interface.
+ * object's class implements another interface. With `guide unbound` no
+ * socket is bound.
  *
  * `guide bad` then calls the callbacks as the SDK would with structs no
  * hook may send (each listed in drive_bad: unreadable or misaligned
@@ -48,6 +49,7 @@
  * $WOC_GUIDANCE_SOCKET itself and prints the datagrams too. */
 #define _GNU_SOURCE
 #include <dlfcn.h>
+#include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -133,11 +135,11 @@ typedef long (*open_fn)(void *, const char *, long, void *, long);
 
 /* A session made and opened as carplay does (Open through the session's
  * vtable); drive: then the callbacks called as the SDK does. */
-static int session(int drive, void *const *vt0) {
+static void **session(int drive, void *const *vt0) {
     void *iap = NULL;
     int c = CinemoCreateIAP(&iap);
     if (drive) printf("create %d\n", c);
-    if (c != 0 || !iap) { printf("no session\n"); return 1; }
+    if (c != 0 || !iap) { printf("no session\n"); return NULL; }
     void **vt = *(void ***)iap;
     rg.vt = vt0 + 2;
     static unsigned char config[0xa8];
@@ -147,24 +149,12 @@ static int session(int drive, void *const *vt0) {
     if (drive) r = drive_route(&rg);
     printf("open %lx update %d maneuver %d lane %d\n", r, calls[0], calls[1], calls[2]);
     printf("session %s guidance %s\n", copied(vt) ? "hooked" : "stock", rg.vt != vt0 + 2 ? "hooked" : "stock");
-    return 0;
+    return vt;
 }
 
 static long update(const void *u) { return ((cb)rg.vt[0])(&rg, u); }
 static long maneuver(const void *m) { return ((cb)rg.vt[1])(&rg, m); }
 
-/* The drive's update: route set, 300 m to manoeuvre 3 of 9 on Rua Atual. */
-static const uint16_t good_list[] = { 3, 4, 5, 6, 7, 8 };
-static void good_update(struct update *u) {
-    memset(u, 0, sizeof *u);
-    u->has_state = 1; u->state = 1;
-    u->has_road = 1; u->road = "Rua Atual";
-    u->has_dist = 1; u->dist = 300;
-    u->has_dist_str = 1; u->dist_str = "300";
-    u->has_units = 1; u->units = 2;
-    u->count = 6; u->list = good_list;
-    u->has_mcount = 1; u->mcount = 9;
-}
 /* A right turn, manoeuvre 3, onto Rua Um in 120 m. */
 static void good_maneuver(struct maneuver *m) {
     memset(m, 0, sizeof *m);
@@ -274,18 +264,30 @@ int main(int argc, char **argv) {
         sleep(argc > 2 ? (unsigned)atoi(argv[2]) : 0);
         return 0;
     }
-    const char *path = getenv("WOC_GUIDANCE_SOCKET");
+    long count = 1000;
+    if (strcmp(mode, "bench") == 0 && argc > 2) {
+        char *end;
+        errno = 0;
+        count = strtol(argv[2], &end, 10);
+        if (argc != 3 || errno || count <= 0 || *end || argv[2][0] < '0' || argv[2][0] > '9') {
+            fprintf(stderr, "bench requires a positive decimal count\n");
+            return 2;
+        }
+    }
+    const char *path = strcmp(mode, "unbound") == 0 ? NULL : getenv("WOC_GUIDANCE_SOCKET");
     int fd = listen_on(path);
-    session(0, strcmp(mode, "other") == 0 ? other_vt : rg_vt);
+    void **first = session(0, strcmp(mode, "other") == 0 ? other_vt : rg_vt);
     drain(fd);
     if (strcmp(mode, "twice") == 0) {
-        session(0, rg_vt);
+        void *const *guidance = rg.vt;
+        void **second = session(0, rg_vt);
+        printf("reused session %d guidance %d\n", first && first == second, guidance && guidance == rg.vt);
         drain(fd);
     } else if (strcmp(mode, "bad") == 0) {
         drive_bad();
         drain(fd);
     } else if (strcmp(mode, "bench") == 0) {
-        bench(fd, argc > 2 ? atol(argv[2]) : 1000);
+        bench(fd, count);
     }
     if (path) unlink(path);
     return 0;

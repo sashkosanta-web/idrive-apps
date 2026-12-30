@@ -32,11 +32,7 @@ process.env.WOC_PATCH_REPORT = path.join(dir, 'run', 'mgu-patches', 'waze-on-clu
 var report = require('../patch_report.js');
 var CP = path.join(__dirname, '..', 'carplay_patch.js'), AA = path.join(__dirname, '..', 'aapd_patch.js'), PATCHD = path.join(__dirname, '..', 'patchd.js');
 
-var fails = 0;
-function ok(name, cond, detail) {
-    process.stdout.write((cond ? 'ok   ' : 'FAIL ') + name + (detail !== undefined && !cond ? '  — ' + detail : '') + '\n');
-    if (!cond) fails++;
-}
+var ok = require('./checks.js')();
 function status(script, args) {
     var r = require('./fast_cli.js').execute([script, 'status'].concat(args));
     return { out: r.stdout || '', report: report.parse(r.stdout) };
@@ -64,7 +60,7 @@ fs.mkdirSync(path.join(dir, 'run'));
  * CALLS when it starts, waits while HOLD exists (aapd's), and, with
  * WOC_WRAP_INJECT set, adds to the report line a reason holding text
  * shaped like the status lines after it. */
-var CALLS = path.join(dir, 'patcher.calls'), HOLD = path.join(dir, 'hold-aapd');
+var CALLS = path.join(dir, 'patcher.calls'), HOLD = path.join(dir, 'hold-aapd'), HELD = path.join(dir, 'aapd-held');
 function wrapper(name, real, hold) {
     var f = path.join(dir, name + '-wrap.js');
     fs.writeFileSync(f, [
@@ -72,7 +68,11 @@ function wrapper(name, real, hold) {
         "var nice = String(require('os').getPriority());",
         "fs.appendFileSync(" + JSON.stringify(CALLS) + ", " + JSON.stringify(name) + " + ' ' + process.argv[2] + ' ' + nice + '\\n');",
         "function go() {",
-        "    if (" + JSON.stringify(!!hold) + " && fs.existsSync(" + JSON.stringify(HOLD) + ")) return setTimeout(go, 50);",
+        "    if (" + JSON.stringify(!!hold) + " && fs.existsSync(" + JSON.stringify(HOLD) + ")) {",
+        "        if (!go.held) fs.writeFileSync(" + JSON.stringify(HELD) + ", '');",
+        "        go.held = true;",
+        "        return setTimeout(go, 50);",
+        "    }",
         "    var r = cp.spawnSync(process.execPath, [" + JSON.stringify(real) + "].concat(process.argv.slice(2)), { encoding: 'utf8' });",
         "    var out = r.stdout || '';",
         "    if (process.env.WOC_WRAP_INJECT) out = out.replace(/^(report:\\s+)(\\{.*\\})$/m, function (all, k, j) {",
@@ -92,7 +92,7 @@ var part = require('./part.js')(['others', 'start']);
 if (part.name === 'start') {
     write('carplay-nourl', synthetic.build({}).buf);
     write('aapd-junk', Buffer.from('not an ELF file\n'));
-    startRead().catch(function (err) { ok('no exception', false, err.stack); }).then(function () { process.exit(fails ? 1 : 0); });
+    startRead().catch(function (err) { ok('no exception', false, err.stack); }).then(function () { process.exit(ok.fails ? 1 : 0); });
     return;
 }
 
@@ -212,7 +212,10 @@ function askStatus(connectOnly) {
         setTimeout(function () { reject(new Error('no status')); }, 20000);
     });
 }
-async function listening(p) { for (var t = 0; t < 10000 && p.out().indexOf('patchd listening') < 0; t += 50) await sleep(50); }
+async function listening(p) {
+    for (var t = 0; t < 10000 && p.out().indexOf('patchd listening') < 0; t += 50) await sleep(50);
+    if (p.out().indexOf('patchd listening') < 0) throw new Error('patchd did not start: ' + p.out());
+}
 
 /* A start's own read: by default well within the Store updater's first
  * minute, carplay then aapd, each at nice 19; the app's read at the
@@ -262,13 +265,16 @@ async function startRead() {
     try { j = JSON.parse(fs.readFileSync(f, 'utf8')); } catch (err) { j = null; }
     ok('patchd: a start with no status asked writes both targets\' reports', !!j && j.v === '9.8.7' &&
         j.targets.map(function (x) { return x.target; }).join() === 'aapd,carplay', a.out());
-    await sleep(1000);
-    a.c.kill();
-    await sleep(200);
+    if (!a.c.kill()) throw new Error('patchd exited before restart: ' + a.out());
+    await new Promise(function (resolve) { a.c.once('exit', resolve); });
     var st0 = fs.statSync(f);
+    /* patchd clears a stale Store problem only after both reads conclude. */
+    var problem = path.join(START.WOC_STATE_DIR, 'status.json');
+    fs.writeFileSync(problem, JSON.stringify({ problem: 'old' }));
     var b = patchd(START);
     await listening(b);
-    await sleep(3000);
+    for (t = 0; t < 20000 && fs.existsSync(problem); t += 50) await sleep(50);
+    if (fs.existsSync(problem)) throw new Error('startup reads did not finish: ' + b.out());
     var st1 = fs.statSync(f);
     ok('patchd: the next start\'s read finds the same report and does not write it again', st1.ino === st0.ino && st1.mtimeMs === st0.mtimeMs);
     b.c.kill();
@@ -281,7 +287,8 @@ async function startRead() {
     fs.writeFileSync(CALLS, '');
     var h = patchd(Object.assign({}, ENV, WRAPPED, { WOC_REPORT_AFTER_MS: '100' }));
     await listening(h);
-    for (t = 0; t < 20000 && !calls().some(function (l) { return /^aapd status /.test(l); }); t += 50) await sleep(50);
+    for (t = 0; t < 20000 && !fs.existsSync(HELD); t += 50) await sleep(50);
+    if (!fs.existsSync(HELD)) throw new Error('aapd read did not reach the hold: ' + h.out());
     var asked = askStatus(true), answered = null;
     asked.then(function (m) { answered = m; });
     await sleep(1500);
@@ -316,7 +323,7 @@ async function startRead() {
     ok('patchd: without the tool\'s version no report is written', !fs.existsSync(f));
     q.c.kill();
 
-    if (!await part.others) fails++;
-    process.stdout.write(fails ? '\n' + fails + ' check(s) failed\n' : '\nall checks passed\n');
-    process.exit(fails ? 1 : 0);
+    if (!await part.others) ok.fails++;
+    process.stdout.write(ok.fails ? '\n' + ok.fails + ' check(s) failed\n' : '\nall checks passed\n');
+    process.exit(ok.fails ? 1 : 0);
 })().catch(function (err) { process.stdout.write('FAIL ' + err.stack + '\n'); process.exit(1); });

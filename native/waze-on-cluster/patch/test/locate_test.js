@@ -40,11 +40,7 @@ var earlier = require('./earlier_patcher.js');
 
 var SCRIPT = path.join(__dirname, '..', 'carplay_patch.js');
 
-var fails = 0;
-function ok(name, cond, detail) {
-    process.stdout.write((cond ? 'ok   ' : 'FAIL ') + name + (detail !== undefined && !cond ? '  — ' + detail : '') + '\n');
-    if (!cond) fails++;
-}
+var ok = require('./checks.js')();
 /* `apply`: an earlier release's patch of the file (this version has none). */
 function run(args) {
     return require('./fast_cli.js').invoke([earlier.scriptFor(args, SCRIPT)].concat(args));
@@ -535,9 +531,7 @@ try {
             /known:\s+NO — ShowUI URL: partly patched/.test(r.out) && /^restorable:\s+yes$/m.test(r.out), r.out);
         r = run(['revert', '--target', tgt, '--yes']);
         ok('ShowUI URL, ' + t[0] + ': revert writes the whole backup', r.code === 0 && fs.readFileSync(tgt).equals(orig), r.out);
-        fs.writeFileSync(tgt, full);
     });
-    r = run(['revert', '--target', tgt, '--yes']);
 
     /* The ShowUI URL edit as this version plans it, the map alone, in the
      * file: status and verify say so; revert restores the original. */
@@ -578,18 +572,20 @@ try {
     var cur = fs.readFileSync(tgt), etaPatch = Buffer.from(cur), mapPatch = Buffer.from(cur);
     writeMapUrl(etaPatch, at, null, 'eta'); orig.copy(etaPatch, at.showStr, at.showStr, at.showStr + 64); orig.copy(etaPatch, at.showCall, at.showCall, at.showCall + 11);
     orig.copy(mapPatch, at.showStr, at.showStr, at.showStr + 64); orig.copy(mapPatch, at.showCall, at.showCall, at.showCall + 11);
-    fs.writeFileSync(tgt, etaPatch);
-    r = run(['status', '--target', tgt]);
-    ok('0.10.2\'s patch: known, restorable, PATCHED WITH ETA, ShowUI URL ORIGINAL', /known:\s+yes, modified build/.test(r.out) && /^restorable:\s+yes$/m.test(r.out) &&
-        /^mapurl:\s+PATCHED WITH ETA \(the phone streams the cluster map from connect: maps:\/car\/instrumentcluster\/map\?showETA=yes; the patch writes maps:\/car\/instrumentcluster\/map\)$/m.test(r.out) &&
-        /^showui:\s+ORIGINAL \(ShowUI asks the phone for maps:\/car\/instrumentcluster\)$/m.test(r.out), r.out);
-    r = run(['verify', '--target', tgt]);
-    ok('0.10.2\'s patch: verify passes, map URL on with ETA, ShowUI URL stock', r.code === 0 && /map URL on with ETA, ShowUI URL stock, max FPS stock$/m.test(r.out), r.out);
-    [['0.10.2\'s patch', etaPatch, true], ['0.9.11\'s patch', mapPatch, false]].forEach(function (t) {
+    [['0.10.2\'s patch', etaPatch,
+        /^mapurl:\s+PATCHED WITH ETA \(the phone streams the cluster map from connect: maps:\/car\/instrumentcluster\/map\?showETA=yes; the patch writes maps:\/car\/instrumentcluster\/map\)$/m,
+        /map URL on with ETA, ShowUI URL stock, max FPS stock$/m],
+     ['0.9.11\'s patch', mapPatch,
+        /^mapurl:\s+PATCHED \(the phone streams the cluster map from connect: maps:\/car\/instrumentcluster\/map\)$/m,
+        /map URL on, ShowUI URL stock, max FPS stock$/m]].forEach(function (t) {
         fs.writeFileSync(tgt, t[1]);
+        r = run(['status', '--target', tgt]);
+        ok(t[0] + ': known, restorable, its map URL, ShowUI URL ORIGINAL', r.code === 0 && /known:\s+yes, modified build/.test(r.out) &&
+            /^restorable:\s+yes$/m.test(r.out) && t[2].test(r.out) && /^showui:\s+ORIGINAL \(ShowUI asks the phone for maps:\/car\/instrumentcluster\)$/m.test(r.out), r.out);
+        r = run(['verify', '--target', tgt]);
+        ok(t[0] + ': verify passes with its map URL and stock ShowUI URL', r.code === 0 && t[3].test(r.out), r.out);
         r = run(['revert', '--target', tgt, '--yes']);
         ok(t[0] + ': revert restores the original byte-exact', r.code === 0 && fs.readFileSync(tgt).equals(orig), r.out);
-        fs.writeFileSync(tgt, cur);
     });
     /* The two sites holding different forms: unrecognised, like a write cut
      * short; revert writes the whole backup. */
@@ -628,8 +624,6 @@ try {
     r = run(['revert', '--target', tgt, '--yes']);
     gated = Buffer.from(orig); gated[movEdi + 1] = 0xc6;
     ok('ShowUI URL no longer found in the target: revert restores its sites, the other change kept', r.code === 0 && fs.readFileSync(tgt).equals(gated), r.out);
-    fs.writeFileSync(tgt, orig);
-    [tgt + '.woc-orig', tgt + '.woc-orig.json'].forEach(function (f) { try { fs.unlinkSync(f); } catch (e) {} });
 
     /* A build where the map URL edit is not found: an earlier release's patch
      * holds the other four, which verify and revert as without it. */
@@ -650,8 +644,6 @@ try {
     ok('map URL not found: verify passes, map URL n/a', r.code === 0 && /map URL n\/a/.test(r.out), r.out);
     r = run(['revert', '--target', tgt, '--yes']);
     ok('map URL not found: revert restores it byte-exact', r.code === 0 && fs.readFileSync(tgt).equals(noMap), r.out);
-    fs.writeFileSync(tgt, orig);
-    [tgt + '.woc-orig', tgt + '.woc-orig.json'].forEach(function (f) { try { fs.unlinkSync(f); } catch (e) {} });
 
     /* A build where the ShowUI URL edit is not found, and one that adds
      * carplay.conf's options itself: an earlier release's patch holds the
@@ -888,5 +880,5 @@ var OTHER_BUILDS = {
         json(got) === json(want), json(got));
 });
 
-process.stdout.write(fails ? ('\n' + fails + ' check(s) failed\n') : '\nall checks passed\n');
-process.exit(fails ? 1 : 0);
+process.stdout.write(ok.fails ? ('\n' + ok.fails + ' check(s) failed\n') : '\nall checks passed\n');
+process.exit(ok.fails ? 1 : 0);

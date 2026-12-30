@@ -5,7 +5,7 @@
  * whole, its planes and fields; nothing of the map while it is not shown;
  * the current picture for a reader that joins; a layout's size and a part;
  * an overwritten picture told apart, also by a reader racing the writer; a
- * reader that never reads dropped without holding up the others; the end of
+ * reader that stops reading dropped without holding up the others; the end of
  * the service and its next run. */
 #include <atomic>
 #include <cstdio>
@@ -19,15 +19,9 @@
 
 #include "../include/waze_on_cluster/map_pictures.h"
 #include "../src/picture_share.h"
+#include "check.h"
 
 using namespace woc;
-
-static int failures;
-static void ok(const char *name, bool cond)
-{
-    std::printf("%-4s %s\n", cond ? "ok" : "FAIL", name);
-    if (!cond) failures++;
-}
 
 static void turn(PictureShare *s)
 {
@@ -147,10 +141,10 @@ int main()
         turn(&s);
         ok("the others leave, one stays", s.wanted() && there(base));
 
-        /* one that never reads its socket */
         MapPictures stuck;
-        stuck.connect(sock.c_str());
+        ok("a reader connects before it stops reading", stuck.connect(sock.c_str()));
         turn(&s);
+        ok("it receives the map state", !stuck.read(&p) && stuck.connected() && stuck.shown());
         int seen = 0;
         for (int i = 0; i < 5000; i++) {
             s.put(small, 64, 32, whole, 100 + (uint64_t)i, 7);
@@ -161,8 +155,7 @@ int main()
         a.close();
         turn(&s);
         ok("it was dropped, so nobody reads: no file", !s.wanted() && !there(base));
-        while (stuck.connected())
-            stuck.read(&p);
+        stuck.read(&p);   /* drains all queued notifications */
         ok("and finds its connection ended", !stuck.connected());
 
         ok("a reader comes back", a.connect(sock.c_str()));
@@ -181,7 +174,12 @@ int main()
         close(open(base.c_str(), O_CREAT | O_WRONLY, 0600));
         close(open(sock.c_str(), O_CREAT | O_WRONLY, 0600));
         PictureShare s(base, "");
-        ok("the next run clears what a killed one left", s.listen(&err) && !there(base));
+        if (!s.listen(&err)) {
+            std::fprintf(stderr, "second listener: %s\n", err.c_str());
+            rmdir(dir);
+            return 1;
+        }
+        ok("the next run clears what a killed one left", !there(base));
 
         /* A reader as fast as it can against a writer as fast as it can:
          * what intact() lets through is one picture's. */
@@ -191,11 +189,10 @@ int main()
             MapPictures r;
             MapPicture m;
             std::vector<uint8_t> copy;
-            while (!r.connect(sock.c_str()))
-                usleep(1000);
             while (!stop) {
                 if (!r.connected()) {
-                    r.connect(sock.c_str());
+                    if (!r.connect(sock.c_str()))
+                        usleep(1000);
                     continue;
                 }
                 if (!r.read(&m))

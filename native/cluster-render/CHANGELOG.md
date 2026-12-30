@@ -3,6 +3,27 @@
 ## Unreleased
 
 Same as upstream cluster-render 0.8.21, published in this fork so the Store installs a matching renderer from this source.
+## 0.11.6
+
+On iDrive 7, road and background colours stay steady as the cluster map
+moves. Fine detail returns when the map settles.
+
+## 0.11.5
+
+- Keep a single set of gauges when the example reconnects during startup.
+
+## 0.11.4
+
+Replacing a scene on iDrive 7 avoids an extra two-second pause on the cluster.
+
+## 0.11.3
+
+Recover from a failed overlay and keep other layers visible when an app sends an invalid frame or display setting.
+
+## 0.11.2
+
+Route shutdown signals through the renderer’s event loop even when logging is enabled, so the renderer can release its display slots and disconnect cleanly.
+
 ## 0.11.1
 
 On iDrive 7, the map can still appear when the instrument cluster refuses
