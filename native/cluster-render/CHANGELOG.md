@@ -3,6 +3,16 @@
 ## Unreleased
 
 Same as upstream cluster-render 0.8.21, published in this fork so the Store installs a matching renderer from this source.
+## 0.11.8
+
+On iDrive 8, the map returns to the HUD, or to the middle of the cluster,
+after a list or another display from the steering wheel buttons closes.
+
+## 0.11.7
+
+With Hide BMW's turn box on, the box stays hidden when the renderer has to show
+the map again after the cluster hid it.
+
 ## 0.11.6
 
 On iDrive 7, road and background colours stay steady as the cluster map
