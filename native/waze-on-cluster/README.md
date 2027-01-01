@@ -173,7 +173,8 @@ the arrival time and the time left as an image layer over the cluster map
 below the phone's position arrow and the street name it writes there,
 compact (all on one line); or none. It shows and hides with the map, on
 the map slot or where an app that hosts the map gives it a place ("Inside
-another app's scene" below), not on the HUD. The app's **Turn
+another app's scene" below), not on the HUD. On iDrive 7, the car's badge at
+the top of the map is hidden while the card is there. The app's **Turn
 card** sets where, kept in `turn_card_state_file`. Where the carplay
 build allows it, CarPlay asks the phone for the map alone and centres its
 car arrow in a narrow safe area (PATCH.md, Edit 4 "Safe area" and Edit 6).
@@ -707,7 +708,7 @@ cluster, for example while an app hosts the map in its own scene. Both are
 | Key | What it does | When it helps | Cost |
 |---|---|---|---|
 | `hosted_vpp_scale` | While an app hosts the map and the HUD map is off, the decoder's VPP crops the host's part of each picture and scales it to the size shown, on the GPU. The CPU then copies and packs only that part and scales nothing. | A hosted map: the CPU neither copies the whole 1088x480 frame nor scales it. | VPP's scaling looks a little different from the CPU's. |
-| `always_packed` | Every update of the cluster's map, in its own slot or hosted, goes as packed 4x4 colour blocks, never the exact picture. Only the blocks that changed are sent, at most 64 rects an update. The whole packed picture goes once when the map's layer starts (a new stream, a new size, a host moving it). A still map sends nothing. The HUD map is not affected. | Little upload to spare: about a third of the exact bytes, or less, for the same change. | A slightly softer picture: thin lines and small text show the 4x4 blocks. |
+| `always_packed` | Every update of the cluster's map, in its own slot or hosted, goes packed (as `pan_blocks` packs it), never the exact picture. Only what changed is sent. The whole picture goes once when the map's layer starts (a new stream, a new size, a host moving it). A still map sends nothing. The HUD map is not affected. | Little upload to spare: about a third of the exact bytes, or less, for the same change. | A slightly softer picture; as 4x4 blocks (iDrive 8), thin lines and small text show them. |
 
 They can be used alone or together; with both, the GPU-made part is packed.
 

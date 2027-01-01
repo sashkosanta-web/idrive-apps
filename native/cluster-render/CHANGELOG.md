@@ -3,6 +3,31 @@
 ## Unreleased
 
 Same as upstream cluster-render 0.8.21, published in this fork so the Store installs a matching renderer from this source.
+## 0.11.13
+
+On iDrive 7, a moving map takes less of the head unit's processor.
+
+## 0.11.12
+
+On iDrive 7, a moving map is smoother and sharper: it is drawn in finer
+detail while it moves, and updates more often when little upload is to
+spare. Its colours are drawn as the phone sent them.
+
+## 0.11.11
+
+On iDrive 7, the map takes its place on the cluster at once when BMW's own map
+is there, instead of sometimes needing a few tries.
+
+## 0.11.10
+
+On iDrive 7, an app can hide the car's badge at the top of the cluster map
+while it shows something there.
+
+## 0.11.9
+
+On iDrive 7, the cluster map no longer goes black when you start a route more
+than a minute after starting the car.
+
 ## 0.11.8
 
 On iDrive 8, the map returns to the HUD, or to the middle of the cluster,

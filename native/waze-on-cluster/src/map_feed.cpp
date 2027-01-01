@@ -194,7 +194,6 @@ void MapFeed::make_layer()
         shape_.crop_y = crop.y;
         shape_.crop_w = crop.w;
         shape_.crop_h = crop.h;
-        shape_.level_bits = cfg_.video.level_bits;
         if (cfg_.vpp_scale)
             part_ = OutputPart{crop.x, crop.y, crop.w, crop.h, dw, dh};
         log_info("render: hosted on %s: the map's %ux%u at %u,%u, as %ux%u%s", host_.into.c_str(), crop.w,
@@ -225,7 +224,6 @@ void MapFeed::make_layer()
             shape_.crop_w = src.w;
             shape_.crop_h = src.h;
         }
-        shape_.level_bits = cfg_.scaled_level_bits;
         shape_.radius = cfg_.hud_round_corners ? (dh / 12 > 6 ? dh / 12 : 6) : 0;
         shape_.black = cfg_.hud_black_background;
     }
@@ -345,13 +343,15 @@ void MapFeed::sync_card()
     /* The card never asks for the slot, holds it, holds BMW's turn box
      * hidden or keeps the target over the HMI's pop-ups: the video alone
      * decides (the renderer ORs contend and ANDs guide_hold and yield over
-     * a target's layers). */
+     * a target's layers). At the top it lies where the cluster draws the
+     * car's badge, which it has hidden. */
     cr::LayerOptions lo;
     lo.target = lo_.target;
     lo.klass = lo_.klass;
     lo.z = lo_.z + 1;
     lo.contend = false;
     lo.guide_hold = true;
+    lo.hide_badge = !card_bottom_anchor_;
     lo.yield = true;
     lo.x = lo_.x + card_x_;
     lo.y = lo_.y + card_y_;

@@ -17,6 +17,33 @@ Yandex Maps build: the default CarPlay safe area is 504x368 at (380, 72), measur
 ## 0.14.22
 
 Yandex Maps build (sashkosanta-web fork): the default CarPlay safe area is 504x368 at (433, 72) instead of (286, 72), so Yandex Maps keeps its position arrow in the middle of the cluster map.
+## 0.21.13
+
+On iDrive 7, install the Cluster renderer update too: a moving map takes less
+of the head unit's processor.
+
+## 0.21.12
+
+The map's exact colours go to the cluster renderer, which draws them on
+iDrive 7. The map looks best with Cluster renderer updated too; with an
+older one it looks as before.
+
+## 0.21.11
+
+On iDrive 7, install the Cluster renderer update too: the map takes its place
+on the cluster at once when BMW's own map is there, instead of sometimes
+needing a few tries.
+
+## 0.21.10
+
+On iDrive 7, the car's badge (such as M440i) no longer covers the turn card at
+the top of the cluster map: it is hidden while the card shows there.
+
+## 0.21.9
+
+On iDrive 7, install the Cluster renderer update too: the cluster map no longer
+goes black when you start a route more than a minute after starting the car.
+
 ## 0.21.8
 
 On iDrive 8, install the Cluster renderer update too: the map returns to the

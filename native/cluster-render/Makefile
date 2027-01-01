@@ -21,7 +21,8 @@
 #                             toolchain in Docker (x86-64: the SSE2 paths)
 #   make test-kit-x86         the kit's alone, likewise
 #   make target               head-unit binaries in build/target, built in
-#                             Docker (Ubuntu 18.04 amd64: gcc 7.5, glibc 2.27,
+#                             Docker (Ubuntu 18.04 amd64: gcc 7.5, and clang 10
+#                             for the video tiles' coder, glibc 2.27,
 #                             the unit's libstdc++ ABI): cluster-render, which
 #                             starts the service of the unit's generation,
 #                             cluster-render-idrive7 against stubs of the
@@ -48,6 +49,12 @@ IMAGE   := cluster-render-build:$(shell cksum < docker/Dockerfile | cut -d' ' -f
 DOCKER_IMAGE = docker image inspect $(IMAGE) >/dev/null 2>&1 || docker build --progress=plain --platform linux/amd64 -t $(IMAGE) docker
 
 CXXFLAGS = -std=c++14 -O2 -g -Wall -Wextra -Werror
+
+# The compiler of kit/video_tiles.cpp on the unit: a moving map costs about a
+# tenth less CPU than with gcc 7.5, for the same bytes. -fPIE: the image's
+# g++ links position-independent programs.
+UNIT_TILES_CXX = clang++-10 -fPIE
+
 HOSTINC  = -Ikit -Iinclude -I. -Isrc -isystem dcsm/third_party/vsomeip/interface
 CPPFLAGS = $(HOSTINC) -Iabi/include
 CPPFLAGS27 = $(HOSTINC) -isystem abi/include/ramses27   # RAMSES 27.0.116's own headers (abi/ABI27.md)
@@ -60,8 +67,8 @@ RAMSES27_SONAME = libramses-shared-lib-wayland-ivi-egl-es-3-0.so.27.0
 T = $(BUILD)/target
 H = $(BUILD)/host
 
-KIT_SRC  = kit/dirty_tiles.cpp kit/yuv_atlas.cpp kit/block_pack.cpp
-CORE_SRC = src/slots.cpp src/governor.cpp src/stack.cpp src/recv_buffer.cpp src/layer.cpp src/map_upload.cpp src/stage_times.cpp src/video_layer.cpp \
+KIT_SRC  = kit/dirty_tiles.cpp kit/yuv_atlas.cpp kit/block_pack.cpp kit/video_tiles.cpp
+CORE_SRC = src/slots.cpp src/governor.cpp src/stack.cpp src/recv_buffer.cpp src/layer.cpp src/map_upload.cpp src/tile_upload.cpp src/stage_times.cpp src/video_layer.cpp \
            src/video_composite.cpp src/mesh_layer.cpp src/occlusion.cpp src/asset.cpp src/canvas.cpp src/curves.cpp src/compositor.cpp src/scene_file.cpp \
            src/scene_edit.cpp src/text_layer.cpp \
            src/server.cpp src/service.cpp src/dcsm2_port.cpp src/dcsm27_port.cpp src/ramses_console.cpp \
@@ -75,24 +82,26 @@ CLIENT_SRC = client/client.cpp client/protocol.cpp client/text.cpp
 .PHONY: all test test-cpp test-js test-kit test-kit-bin test-x86 test-x86-in-docker test-kit-x86 test-kit-x86-in-docker image target target-in-docker \
 	test-ramses test-ramses27 test-dlt clean
 
-KIT_TESTS = $(H)/map_upload_test $(H)/yuv_atlas_test $(H)/frame_clock_test $(H)/block_pack_test
+KIT_TESTS = $(H)/map_upload_test $(H)/yuv_atlas_test $(H)/frame_clock_test $(H)/block_pack_test $(H)/video_tiles_test
 CPP_TESTS = $(H)/log_test $(H)/stage_times_test $(H)/slots_test $(H)/governor_test $(H)/ceiling_test $(H)/compositor_test $(H)/video_composite_test \
-	$(H)/occlusion_test $(H)/widget_memory_test \
+	$(H)/tile_video_test $(H)/occlusion_test $(H)/widget_memory_test \
 	$(H)/service_test $(H)/idle_memory_test \
 	$(H)/dcsm2_port_test $(H)/ramses_console_test $(H)/ramses_dlt_test $(H)/dcsm27_port_test $(H)/generation_test $(H)/holds_test \
-	$(H)/head_unit_test $(H)/refused_test $(H)/recv_buffer_test $(H)/scene_test $(H)/settings_test $(H)/text_gl_check \
+	$(H)/head_unit_test $(H)/refused_test $(H)/recv_buffer_test $(H)/scene_test $(H)/settings_test $(H)/text_gl_check $(H)/tile_gl_check \
 	$(H)/loss_guard_test
 
 all: test
 
 # The test binaries build in parallel, then the tests run at once, each its own
 # target (--output-sync keeps a test's lines together); occlusion_test, the
-# longest, in parts (its --part I/N), one per entry of OCC_PART_IDS.
+# longest, in parts (its --part I/N), one per entry of OCC_PART_IDS; the
+# others in parts take one's name.
 OCC_PART_IDS = 0 1 2 3 4 5 6 7
 IDLE_PARTS = alone clients session
+TILE_PARTS = store motion pictures slots compositor
 KIT_RUNS = $(patsubst $(H)/%_test,run-%,$(KIT_TESTS))
-CPP_RUNS = $(patsubst $(H)/%_test,run-%,$(filter-out $(H)/occlusion_test $(H)/idle_memory_test $(H)/text_gl_check,$(CPP_TESTS))) \
-	$(addprefix run-occlusion.,$(OCC_PART_IDS)) $(addprefix run-idle_memory.,$(IDLE_PARTS)) run-text_gl_check
+CPP_RUNS = $(patsubst $(H)/%_test,run-%,$(filter-out $(H)/occlusion_test $(H)/idle_memory_test $(H)/tile_video_test $(H)/text_gl_check $(H)/tile_gl_check,$(CPP_TESTS))) \
+	$(addprefix run-occlusion.,$(OCC_PART_IDS)) $(addprefix run-idle_memory.,$(IDLE_PARTS)) $(addprefix run-tile_video.,$(TILE_PARTS)) run-text_gl_check run-tile_gl_check
 RUN_JOBS ?= $(JOBS)
 
 test:
@@ -111,6 +120,9 @@ run-occlusion.%: $(H)/occlusion_test
 run-idle_memory.%: $(H)/idle_memory_test
 	$(H)/idle_memory_test $*
 
+run-tile_video.%: $(H)/tile_video_test
+	$(H)/tile_video_test $*
+
 run-head_unit: $(H)/head_unit_test
 	$(H)/head_unit_test test/head_unit_cases.jsonl
 
@@ -119,6 +131,9 @@ run-refused: $(H)/refused_test
 
 run-text_gl_check: $(H)/text_gl_check
 	$(H)/text_gl_check
+
+run-tile_gl_check: $(H)/tile_gl_check
+	$(H)/tile_gl_check
 
 test-js: $(H)/host_service
 	$(NODE) js/test/client_test.js $(H)/host_service
@@ -133,7 +148,7 @@ UNIT_CV_PRELOAD = /usr/local/lib/libunit_cv_monotonic.so
 test-x86:
 	$(DOCKER_IMAGE)
 	docker run --rm --platform linux/amd64 --user "$$(id -u):$$(id -g)" -v "$(CURDIR):/w/cluster-render" -w /w/cluster-render $(IMAGE) \
-		make -s BUILD=$(BUILD)/x86 CXX=g++ JOBS=$(JOBS) CXXFLAGS="$(CXXFLAGS) -msse4.2 -mpopcnt -mtune=intel" test-x86-in-docker
+		make -s BUILD=$(BUILD)/x86 CXX=g++ TILES_CXX="$(UNIT_TILES_CXX)" JOBS=$(JOBS) CXXFLAGS="$(CXXFLAGS) -msse4.2 -mpopcnt -mtune=intel" test-x86-in-docker
 
 test-x86-in-docker:
 	@grep -rnE '(->|\.)(wait_for|wait_until)[[:space:]]*\(' src kit dcsm client include; [ $$? -eq 1 ] || { \
@@ -144,7 +159,7 @@ test-x86-in-docker:
 test-kit-x86:
 	$(DOCKER_IMAGE)
 	docker run --rm --platform linux/amd64 --user "$$(id -u):$$(id -g)" -v "$(CURDIR):/w/cluster-render" -w /w/cluster-render $(IMAGE) \
-		make -s BUILD=$(BUILD)/x86 CXX=g++ JOBS=$(JOBS) CXXFLAGS="$(CXXFLAGS) -msse4.2 -mpopcnt -mtune=intel" test-kit-x86-in-docker
+		make -s BUILD=$(BUILD)/x86 CXX=g++ TILES_CXX="$(UNIT_TILES_CXX)" JOBS=$(JOBS) CXXFLAGS="$(CXXFLAGS) -msse4.2 -mpopcnt -mtune=intel" test-kit-x86-in-docker
 
 test-kit-x86-in-docker:
 	$(MAKE) -j$(JOBS) $(KIT_TESTS)
@@ -166,13 +181,15 @@ $(KO)/%.o: %.cpp
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) -Ikit -MMD -MP -c -o $@ $<
 
+$(O)/kit/video_tiles.o $(KO)/kit/video_tiles.o: override CXX := $(or $(TILES_CXX),$(CXX))
+
 -include $(wildcard $(O)/*/*.d $(KO)/*/*.d)
 
 $(H)/stage_times_test: $(O)/test/stage_times_test.o $(O)/src/stage_times.o
 	$(CXX) $(CXXFLAGS) -o $@ $^
 
 $(addprefix $(H)/,$(addsuffix _test,log slots ramses_console governor ceiling widget_memory compositor \
-		video_composite occlusion dcsm2_port dcsm27_port loss_guard scene settings)):
+		video_composite tile_video occlusion dcsm2_port dcsm27_port loss_guard scene settings)):
 	$(CXX) $(CXXFLAGS) -o $@ $^ -lpthread
 
 $(H)/log_test: $(O)/test/log_test.o $(O)/src/log.o
@@ -188,6 +205,7 @@ $(H)/ceiling_test: $(O)/test/ceiling_test.o $(O)/src/ceiling_memory.o $(O)/src/l
 $(H)/widget_memory_test: $(O)/test/widget_memory_test.o $(O)/src/widget_memory.o $(O)/src/log.o
 $(H)/compositor_test: $(O)/test/compositor_test.o $(CORE_OBJ)
 $(H)/video_composite_test: $(O)/test/video_composite_test.o $(CORE_OBJ)
+$(H)/tile_video_test: $(O)/test/tile_video_test.o $(CORE_OBJ)
 $(H)/occlusion_test: $(O)/test/occlusion_test.o $(CORE_OBJ)
 $(H)/dcsm2_port_test: $(O)/test/dcsm2_port_test.o $(O)/src/dcsm2_port.o $(O)/src/slots.o $(O)/src/governor.o \
 		$(O)/src/log.o
@@ -223,6 +241,10 @@ $(H)/settings_test: $(O)/test/settings_test.o $(O)/src/settings.o $(O)/src/confi
 $(H)/text_gl_check: $(O)/test/text_gl_check.o $(CORE_OBJ)
 	$(CXX) $(CXXFLAGS) -o $@ $^ -ldl -lpthread
 
+# The video tiles' shaders drawn on the host, likewise.
+$(H)/tile_gl_check: $(O)/test/tile_gl_check.o $(CORE_OBJ)
+	$(CXX) $(CXXFLAGS) -o $@ $^ -ldl -lpthread
+
 $(H)/service_test: $(O)/test/service_test.o $(CORE_OBJ) $(O)/client/client.o $(O)/client/text.o
 	$(CXX) $(CXXFLAGS) -o $@ $^ -lpthread
 
@@ -240,6 +262,9 @@ $(H)/yuv_atlas_test: $(KO)/test/yuv_atlas_test.o $(KO)/kit/yuv_atlas.o
 
 $(H)/block_pack_test: $(KO)/test/block_pack_test.o $(KO)/kit/block_pack.o $(KO)/kit/yuv_atlas.o
 	$(CXX) $(CXXFLAGS) -o $@ $^ -lpthread
+
+$(H)/video_tiles_test: $(KO)/test/video_tiles_test.o $(KO)/kit/video_tiles.o $(KO)/kit/yuv_atlas.o
+	$(CXX) $(CXXFLAGS) -o $@ $^
 
 $(H)/frame_clock_test: $(KO)/test/frame_clock_test.o
 	$(CXX) $(CXXFLAGS) -o $@ $^
@@ -289,6 +314,11 @@ LD_UNIT       = -Wl,--dynamic-linker=/lib/ld-linux-x86-64.so.2 -Wl,--gc-sections
 $(T)/shared/kit/%.o: kit/%.cpp
 	@mkdir -p $(@D)
 	g++ $(SHARED_FLAGS) -O3 -MD -MP -c -o $@ $<
+
+# Not in the link-time optimisation, whose objects are gcc's.
+$(T)/shared/kit/video_tiles.o: kit/video_tiles.cpp
+	@mkdir -p $(@D)
+	$(UNIT_TILES_CXX) $(filter-out -flto,$(SHARED_FLAGS)) -O3 -MD -MP -c -o $@ $<
 
 $(T)/shared/src/video_composite.o: src/video_composite.cpp
 	@mkdir -p $(@D)
